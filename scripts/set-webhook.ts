@@ -8,7 +8,6 @@ import { Api } from 'grammy';
 import { syncProfile } from '../src/lib/server/bot/profile.ts';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
-
 const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
 const base = process.argv[2]?.replace(/\/+$/, '');
 

@@ -80,6 +80,7 @@ npm run bot                 # бот в режиме long polling — пока �
 | `npm run build`       | сборка для Vercel                           |
 | `npm run bot`         | бот локально (long polling)                 |
 | `npm run bot:webhook` | подключить бота к сайту на Vercel           |
+| `npm run user:create` | создать аккаунт или сбросить пароль         |
 | `npm run db:deploy`   | применить миграции к базе                   |
 | `npm run db:migrate`  | создать новую миграцию после правки схемы   |
 | `npm run db:studio`   | Prisma Studio — посмотреть таблицы          |
@@ -93,6 +94,7 @@ prisma/schema.prisma            модель данных: счета, кате�
 src/lib/money.ts, date.ts       деньги в копейках и даты с учётом часового пояса (общие для CRM и бота)
 src/lib/server/auth.ts          сессии, пароли, защита от подбора
 src/lib/server/finance/         стартовые категории, угадывание категории, статистика, фильтры, сохранение
+  goods.json                    словарь бота: «яблоки» → Продукты, «сестре» → Семья, «донат» → Благотворительность
 src/lib/server/bot/             Telegram-бот: обработчики, тексты, кнопки, хранилище; testing/ — для тестов
 src/routes/                     страницы CRM; api/telegram — вебхук бота
 scripts/                        запуск бота и установка вебхука

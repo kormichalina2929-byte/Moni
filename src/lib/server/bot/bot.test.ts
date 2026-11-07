@@ -575,6 +575,39 @@ describe('товары из словаря — без слов-подсказо�
 	});
 });
 
+describe('кому купил: Семья и Благотворительность', () => {
+	it.each([
+		['сестрі куртка 2000', 'Семья', 'сестрі куртка'],
+		['папе дал денег 500', 'Семья', 'папе дал денег'],
+		['бабусі хліб 30', 'Семья', 'бабусі хліб'],
+		['донат ЗСУ 300', 'Благотворительность', 'донат ЗСУ'],
+		['хлеб для приюта 80', 'Благотворительность', 'хлеб для приюта']
+	])('«%s» → %s', async (text, category, note) => {
+		await t.send(text);
+		expect(t.lastTx()).toMatchObject({ type: 'EXPENSE', categoryId: t.cat(category).id, note });
+	});
+
+	it('«від мами 500» — не расход на маму: бот спрашивает категорию', async () => {
+		await t.send('від мами 500');
+		expect(t.lastTx().categoryId).toBeNull();
+	});
+
+	it('перенёс «маме чебурек» в Кафе — запомнил «чебурек», а не «маме»', async () => {
+		await t.send('маме чебурек 90');
+		const tx = t.lastTx();
+		expect(tx.categoryId).toBe(t.cat('Семья').id);
+
+		await t.tap(`sc:${tx.id}:${t.cat('Кафе и рестораны').id}`);
+		expect(t.cat('Кафе и рестораны').keywords).toContain('чебурек');
+		expect(t.cat('Кафе и рестораны').keywords).not.toContain('маме');
+
+		await t.send('маме чебурек 90');
+		expect(t.lastTx().categoryId).toBe(t.cat('Семья').id);
+		await t.send('чебурек 60');
+		expect(t.lastTx().categoryId).toBe(t.cat('Кафе и рестораны').id);
+	});
+});
+
 describe('описание без названия категории', () => {
 	it.each([
 		['продукты 250 атб', 'Продукты', 'атб'],
