@@ -2,8 +2,12 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { isIconKey } from '$lib/icon-keys';
 import { db } from '$lib/server/db';
-import { accountBalances } from '$lib/server/finance/stats';
+import { accountBalances, countsByLedger } from '$lib/server/finance/stats';
+import { saveTransaction } from '$lib/server/finance/transactions';
 import { parseAmount } from '$lib/money';
+import { toLocalInput } from '$lib/date';
+import { ledgerOf, type Ledger } from '$lib/countries';
+import { HIDE_SUMS_COOKIE } from './hide-sums';
 import type { Actions, PageServerLoad } from './$types';
 
 const schema = z.object({
@@ -32,33 +36,57 @@ function parseBalance(raw: string | undefined): number | null {
 	return value === null ? null : negative ? -value : value;
 }
 
-export const load: PageServerLoad = async ({ locals }) => {
+/**
+ * Начальный остаток счёта — в той стране, где его задали. В другой стране его
+ * можно задать, только если там, откуда он, остаток нулевой: иначе потерялся бы.
+ */
+const sameLedger = (a: { country: string; currency: string }, l: Ledger) =>
+	a.country === l.country && a.currency === l.currency;
+const openingEditable = (
+	a: { country: string; currency: string; openingBalance: number },
+	l: Ledger
+) => sameLedger(a, l) || a.openingBalance === 0;
+
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	const userId = locals.user!.id;
+	const ledger = ledgerOf(locals.user!.country);
 	const [accounts, balances, counts] = await Promise.all([
 		db.account.findMany({
 			where: { userId },
 			orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
 		}),
-		accountBalances(db, userId),
-		db.transaction.groupBy({ by: ['accountId'], where: { userId }, _count: { _all: true } })
+		accountBalances(db, userId, ledger),
+		// по странам: показываем операции страны учёта, а удалить можно только
+		// счёт, пустой во всех странах
+		db.transaction.groupBy({
+			by: ['accountId', 'country', 'currency'],
+			where: { userId },
+			_count: { _all: true }
+		})
 	]);
-	const countOf = new Map(counts.map((c) => [c.accountId, c._count._all]));
+	const txCounts = countsByLedger(counts, (c) => c.accountId, ledger);
 
 	const rows = accounts.map((a) => ({
 		id: a.id,
 		name: a.name,
 		icon: a.icon,
 		type: a.type,
-		openingBalance: a.openingBalance,
+		// здесь — только остаток этой страны; остаток другой страны в форме не правится
+		openingBalance: sameLedger(a, ledger) ? a.openingBalance : 0,
+		openingEditable: openingEditable(a, ledger),
+		openingElsewhere: sameLedger(a, ledger) || a.openingBalance === 0 ? null : a.country,
 		isDefault: a.isDefault,
 		archived: a.archived,
 		balance: balances.get(a.id) ?? 0,
-		txCount: countOf.get(a.id) ?? 0
+		txCount: txCounts.here.get(a.id) ?? 0,
+		txTotal: txCounts.all.get(a.id) ?? 0
 	}));
 
 	return {
 		accounts: rows,
-		total: rows.filter((a) => !a.archived).reduce((s, a) => s + a.balance, 0)
+		total: rows.filter((a) => !a.archived).reduce((s, a) => s + a.balance, 0),
+		// «скрыть суммы» — из cookie, чтобы суммы не мелькнули до загрузки страницы
+		hideSums: cookies.get(HIDE_SUMS_COOKIE) === '1'
 	};
 };
 
@@ -88,6 +116,7 @@ async function makeDefault(userId: string, id: string) {
 export const actions: Actions = {
 	save: async ({ request, locals }) => {
 		const userId = locals.user!.id;
+		const ledger = ledgerOf(locals.user!.country);
 		const parsed = schema.safeParse(Object.fromEntries(await request.formData()));
 		if (!parsed.success)
 			return fail(400, { message: parsed.error.issues[0]?.message ?? 'Проверь поля' });
@@ -97,23 +126,39 @@ export const actions: Actions = {
 		if (openingBalance === null)
 			return fail(400, { message: 'Начальный остаток — число, например 1500 или -200' });
 
-		const data = { name: f.name, icon: f.icon, type: f.type, openingBalance };
+		const here = { country: ledger.country, currency: ledger.currency };
+		const base = { name: f.name, icon: f.icon, type: f.type };
 		let id = f.id;
 		if (id) {
-			const { count } = await db.account.updateMany({ where: { id, userId }, data });
-			if (!count) return fail(404, { message: 'Счёт не найден' });
+			const current = await db.account.findFirst({ where: { id, userId } });
+			if (!current) return fail(404, { message: 'Счёт не найден' });
+			// остаток другой страны не трогаем; нулевой — можно задать здесь
+			const data = openingEditable(current, ledger)
+				? {
+						...base,
+						openingBalance,
+						...(openingBalance !== 0 || sameLedger(current, ledger) ? here : {})
+					}
+				: base;
+			await db.account.update({ where: { id }, data });
 		} else {
 			const last = await db.account.aggregate({ where: { userId }, _max: { sortOrder: true } });
 			id = (
 				await db.account.create({
-					data: { ...data, userId, sortOrder: (last._max.sortOrder ?? -1) + 1 }
+					data: {
+						...base,
+						openingBalance,
+						...here,
+						userId,
+						sortOrder: (last._max.sortOrder ?? -1) + 1
+					}
 				})
 			).id;
 		}
 
 		if (f.isDefault) await makeDefault(userId, id);
 		await ensureDefault(userId);
-		return { ok: true };
+		return { ok: true, id };
 	},
 
 	setDefault: async ({ request, locals }) => {
@@ -123,10 +168,43 @@ export const actions: Actions = {
 		return { ok: true };
 	},
 
+	/** Перевод из окна на этой странице — сейчас, в стране, где ведётся учёт. */
+	transfer: async ({ request, locals }) => {
+		const user = locals.user!;
+		const form = await request.formData();
+		const result = await saveTransaction(
+			db,
+			user.id,
+			user.timezone,
+			{
+				type: 'TRANSFER',
+				amount: String(form.get('amount') ?? ''),
+				accountId: String(form.get('from') ?? ''),
+				toAccountId: String(form.get('to') ?? ''),
+				occurredAt: toLocalInput(new Date(), user.timezone)
+			},
+			ledgerOf(user.country)
+		);
+		if (!result.ok) return fail(400, { message: result.message });
+		return { transferId: result.id };
+	},
+
+	/** «Отменить» в тосте после перевода: удаляет только перевод, и только свой. */
+	untransfer: async ({ request, locals }) => {
+		const id = String((await request.formData()).get('id') ?? '');
+		const { count } = await db.transaction.deleteMany({
+			where: { id, userId: locals.user!.id, type: 'TRANSFER' }
+		});
+		if (!count) return fail(404, { message: 'Перевод уже удалён' });
+		return { ok: true };
+	},
+
 	archive: async ({ request, locals }) => {
 		const userId = locals.user!.id;
 		const a = await owned(userId, await request.formData());
 		if (!a) return fail(404, { message: 'Счёт не найден' });
+		// иначе новые операции и Telegram молча переехали бы на случайный счёт
+		if (a.isDefault) return fail(400, { message: 'Сначала сделай основным другой счёт' });
 		if ((await db.account.count({ where: { userId, archived: false } })) <= 1) {
 			return fail(400, { message: 'Нужен хотя бы один активный счёт' });
 		}

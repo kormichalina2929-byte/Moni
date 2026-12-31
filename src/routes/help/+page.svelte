@@ -5,11 +5,7 @@
 	 * колонка по центру: шапка, оглавление, разделы. Блоки — в ui/.
 	 */
 	import { setContext } from 'svelte';
-	import Mascot from '$lib/components/mascot.svelte';
 	import { HELP_LANG, LANGS, SECTIONS, UI } from './docs';
-	import Ru from './ru.svelte';
-	import Uk from './uk.svelte';
-	import En from './en.svelte';
 	import './help.css';
 
 	let { data } = $props();
@@ -17,14 +13,15 @@
 	setContext(HELP_LANG, () => data.lang);
 
 	const ui = $derived(UI[data.lang]);
-	const Content = $derived({ ru: Ru, uk: Uk, en: En }[data.lang]);
+	// текст на нужном языке грузит +page.ts
+	const Content = $derived(data.Content);
 </script>
 
-<svelte:head><title>{ui.title} · Monio</title></svelte:head>
+<svelte:head><title>{ui.title} · FinTrack</title></svelte:head>
 
 <div class="help-doc" lang={data.lang}>
 	<header class="hero">
-		<p class="eyebrow-line"><Mascot size={26} /> {ui.eyebrow}</p>
+		<p class="eyebrow-line">{ui.eyebrow}</p>
 		<h1>{ui.title}</h1>
 		<p class="lead">{ui.lead}</p>
 		<div class="langs" role="group" aria-label={ui.switcher}>

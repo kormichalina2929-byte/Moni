@@ -40,7 +40,8 @@ const groceries: Category = {
 	name: 'Продукты',
 	icon: 'groceries',
 	keywords: ['продукт', 'атб'],
-	monthlyBudget: null
+	monthlyBudget: null,
+	essential: true
 };
 const salary: Category = {
 	...groceries,
@@ -57,6 +58,8 @@ function tx(over: Partial<Tx> = {}): Tx {
 		id: 't',
 		type: 'EXPENSE',
 		amount: 25000,
+		country: 'UA',
+		currency: 'UAH',
 		occurredAt: NOW,
 		note: null,
 		category: groceries,
@@ -211,6 +214,7 @@ describe('месяц', () => {
 		day: 3,
 		totals: { income: 3000000, expense: 400000 },
 		prevExpense: 0,
+		currency: 'UAH',
 		byCategory: new Map([
 			['g', 300000],
 			[null, 100000]
@@ -310,7 +314,7 @@ describe('счета, история, категории, команды', () =>
 
 	it('подсказки называют кнопки так, как они подписаны', () => {
 		expect(HELP).toContain(`«${ACTIONS.expense.label}» / «${ACTIONS.income.label}»`);
-		expect(NO_AMOUNT).toContain(`«${ACTIONS.commands.label}»`);
+		expect(NO_AMOUNT).toContain(`«${ACTIONS.settings.label}»`);
 	});
 });
 
@@ -348,6 +352,7 @@ describe('разметка всех текстов корректна для Tel
 		day: dayText('2026-11-03', TZ, [tx({ note: 'a&b' })]),
 		month: monthText({
 			key: '2026-11',
+			currency: 'UAH',
 			current: true,
 			day: 3,
 			totals: { income: 1, expense: 2 },

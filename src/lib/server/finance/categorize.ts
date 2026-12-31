@@ -6,7 +6,8 @@
  *   3.6  — своя подсказка, которая совпала со словом «кому» («бабусі» → Благотворительность);
  *   3.5  — слово «кому» из словаря: «маме», «брату», «донат» — важнее любого товара,
  *          «сестре куртка» → Семья. После «от/від» не считается: «від мами» — не расход на маму;
- *   3    — слово-подсказка категории целиком (в том числе выученное: «чай» → Продукты);
+ *   3    — слово-подсказка категории целиком (в том числе выученное: «чай» → Продукты)
+ *          или в другом падеже: «каву», «кавою» — это подсказка «кава»;
  *   2.95 — сильное слово из словаря товаров («моторное» → Авто);
  *   2.9  — слово из словаря товаров (goods.ts): «яблоки» → Продукты, «носки» → Одежда;
  *   2    — слово начинается с подсказки; 1 — сокращение подсказки.
@@ -14,6 +15,7 @@
  * — это Дом и быт, а не Продукты; одно «250 атб» — по-прежнему Продукты.
  */
 import { iconKey } from '../../icon-keys.ts';
+import { normalize } from '../../keywords.ts';
 import { GOODS } from './goods.ts';
 
 export type Matchable = {
@@ -24,16 +26,8 @@ export type Matchable = {
 	icon?: string;
 };
 
-/** Нижний регистр, ё→е и украинские буквы → русские, чтобы «таксі» совпало с «такси». */
-export function normalize(s: string): string {
-	return s
-		.toLowerCase()
-		.replace(/ё/g, 'е')
-		.replace(/[ії]/g, 'и')
-		.replace(/є/g, 'е')
-		.replace(/ґ/g, 'г')
-		.replace(/[’'`ʼ]/g, '');
-}
+// Нормализация общая с сайтом: окно категории чистит слова так же, как бот.
+export { normalize };
 
 export function tokens(s: string): string[] {
 	return normalize(s)
@@ -91,9 +85,31 @@ const WEAK = new Set(
 	].map(normalize)
 );
 
-/** 3 — точное слово, 2 — слово начинается с ключа, 1 — сокращение («интер» → «интернет»). */
+/**
+ * Окончания падежей после основы: «кав|у», «вод|ой», «мяс|ом», «книг|ами».
+ * Уже после normalize(): украинское «і» здесь «и».
+ */
+const ENDINGS = new Set(
+	'а я у ю ы и е о ой ою ей ею ам ям ами ями ах ях ом ем ов ев ив'.split(' ')
+);
+
+/**
+ * Другой падеж подсказки на -а/-я/-о/-у/-ю: «кава» ловит «каву», «кави», «кавою»,
+ * а выученное «каву» — «кава». Только окончание целиком: «кавун» — не «кава».
+ * Слова на -и/-е не трогаем: «такси», «кафе», «суши» не склоняются.
+ */
+function inflected(token: string, term: string): boolean {
+	if (term.length < 4 || !/[аяоую]$/.test(term)) return false;
+	const base = term.slice(0, -1);
+	return token !== term && token.startsWith(base) && ENDINGS.has(token.slice(base.length));
+}
+
+/**
+ * 3 — точное слово или оно же в другом падеже, 2 — слово начинается с ключа,
+ * 1 — сокращение («интер» → «интернет»).
+ */
 function score(token: string, term: string): number {
-	if (token === term) return 3;
+	if (token === term || inflected(token, term)) return 3;
 	if (term.length >= 4 && token.length > term.length && token.startsWith(term)) return 2;
 	if (token.length >= 5 && term.startsWith(token)) return 1;
 	return 0;
@@ -117,6 +133,9 @@ function keywordScore(toks: string[], c: Matchable): number {
 }
 
 const bestScore = (text: string, c: Matchable) => keywordScore(tokens(text), c);
+
+/** Сила совпадения только по словам-подсказкам категории (без словаря товаров). */
+export const keywordMatch = (toks: string[], c: Matchable) => keywordScore(toks, c);
 
 // ── Словарь товаров ─────────────────────────────────────────────────────
 
@@ -160,7 +179,7 @@ export function goodsOf(token: string): GoodsEntry | null {
 }
 
 /** Группы словаря, к которым относится категория: по значку, а если он свой — по названию. */
-function groupsOf(c: Matchable): Set<string> {
+export function groupsOf(c: Matchable): Set<string> {
 	const key = iconKey(c.icon);
 	const byIcon = Object.entries(GOODS).filter(([, g]) => g.icons.includes(key));
 	if (byIcon.length) return new Set(byIcon.map(([name]) => name));

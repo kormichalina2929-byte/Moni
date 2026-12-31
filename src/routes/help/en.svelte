@@ -17,8 +17,8 @@
 	import Users from '@lucide/svelte/icons/users';
 	import Wallet from '@lucide/svelte/icons/wallet';
 	import NavIcon from '$lib/components/nav-icon.svelte';
+	import { Kbd, KbdGroup } from '$lib/components/ui/kbd/index.js';
 	import Section from './section.svelte';
-	import Bars from './ui/bars.svelte';
 	import Callout from './ui/callout.svelte';
 	import Chat from './ui/chat.svelte';
 	import Commands from './ui/commands.svelte';
@@ -44,7 +44,7 @@
 		</Step>
 		<Step title="Connect the Telegram bot">
 			<p>
-				<a href="/settings#telegram">Настройки → Telegram-бот</a> (Settings → Telegram bot) →
+				<a href="/settings#telegram">Настройки → Telegram</a> (Settings → Telegram) →
 				<span class="key">Подключить Telegram</span>. The bot opens — press Start. The link works
 				once and lasts 15 minutes.
 			</p>
@@ -92,8 +92,8 @@
 			},
 			{
 				icon: Gauge,
-				title: 'Limits',
-				text: 'Set how much you want to spend and Monio warns you when you go over.'
+				title: 'Goal — save every month',
+				text: 'Your own amount and currency: $100, 5,000 ₴, 100 CHF. Saved some money? Send the bot «нз 1000». At the end of the month the Coach tells you whether you hit the goal, and if not — why.'
 			},
 			{
 				icon: Wallet,
@@ -173,13 +173,25 @@
 	/>
 	<Callout>
 		<p>
+			You can also use your voice, in your own words: «був в АТБ, купив хліб і молоко, сто двадцять»
+			(was at ATB, bought bread and milk, 120) or «вчора таксі сто вісімдесят» (taxi 180 yesterday).
+			The bot recognizes the speech, finds the amount and category itself, and keeps just the
+			essentials in the description — «хліб і молоко в АТБ». «Отримав п'ять тисяч за проект» (got
+			5000 for a project) is recorded as income. Above the card it shows what it heard: if it got
+			the amount wrong, fix it with the «Змінити» (edit) button. Speech is recognized on our own
+			server (Telegram's tinyasr model), and the recording isn't sent anywhere else. Voice messages
+			up to one minute.
+		</p>
+	</Callout>
+	<Callout>
+		<p>
 			Want to pick the category first? Press <span class="key">− Витрата</span> (expense) or
 			<span class="key">+ Дохід</span> (income), choose it, then send the amount. The bot waits 15 minutes.
 		</p>
 	</Callout>
 	<p class="muted">
 		The category name is left out of the comment: «продукты атб» → comment "атб". There's no need to
-		write "грн" (UAH). The bot doesn't record voice messages or photos — text only.
+		write "грн" (UAH).
 	</p>
 </Section>
 
@@ -239,6 +251,11 @@
 		icon. If it's gone completely, send the bot <Copy text="меню" /> (menu).
 	</p>
 	<p>
+		The main screen has only «− Витрата» (expense) and «+ Дохід» (income), with a wide «≡
+		Налаштування» (settings) below them. Everything else is there: reports, «Внести», «Відкласти»,
+		accounts, history, categories.
+	</p>
+	<p>
 		All commands are in the table: copy a command and send it to the bot, or press the same button
 		in the chat.
 	</p>
@@ -251,14 +268,44 @@
 			},
 			{ cmd: '/income', key: '+ Дохід', text: 'The same for income' },
 			{
+				cmd: '/settings',
+				key: '≡ Налаштування',
+				text: 'All the other buttons; «‹ Назад» goes back'
+			},
+			{
+				cmd: '/deposit',
+				key: '💰 Внести',
+				text: 'Money you simply have: «внести 5000» raises the account balance, but it is not income and stays out of reports'
+			},
+			{
 				cmd: '/today',
 				key: '📊 Сьогодні',
 				text: "The day's transactions; «‹» goes to earlier days"
 			},
 			{
+				cmd: '/week',
+				key: '📈 Тиждень',
+				text: 'Weekly report; the bot sends it itself every Sunday evening'
+			},
+			{
 				cmd: '/month',
 				key: '📅 Місяць',
-				text: "The month's summary: income, expenses, where the money went, limits and a comparison with last month"
+				text: "The month's summary: income, expenses, where the money went and a comparison with last month"
+			},
+			{
+				cmd: '/save',
+				key: '🐷 Відкласти',
+				text: 'How much of the goal you saved this month; to save — «нз 1000» or «відклав 1000»'
+			},
+			{
+				cmd: '/country',
+				key: '🌍 Країна',
+				text: 'The country you are in: records and reports are only its own, in its currency; switch — «країна Польща»'
+			},
+			{
+				cmd: '/advice',
+				key: '💡 Поради',
+				text: 'Coach: how the month is going, whether income covers the goal and how much you can spend'
 			},
 			{
 				cmd: '/balance',
@@ -272,7 +319,7 @@
 				key: '🏷 Категорії',
 				text: 'Categories and the words the bot recognises them by'
 			},
-			{ cmd: '/commands', key: '📋 Команди', text: 'All commands as buttons' },
+			{ cmd: '/commands', key: '📋 Команди', text: 'List of all commands' },
 			{ cmd: '/menu', key: '‹ Назад', text: 'Bring back the main buttons' },
 			{ cmd: '/help', key: '❓ Допомога', text: 'A short help message in the chat' }
 		]}
@@ -374,8 +421,14 @@
 	</Figure>
 	<p>
 		Fixing a category with «Категорія» teaches it too. Learned words are listed in
-		<a href="/categories">Категории</a>, where you can add your own: a stem without the ending,
-		comma-separated. Your own word always beats the dictionary.
+		<a href="/categories">Категории</a>: open a category and type your own into «Новое слово» (new
+		word) — a stem without the ending. Your own word always beats the dictionary.
+	</p>
+	<p>
+		Every category has its own icon: icons already in use aren't offered. A category you don't need
+		can be archived or deleted — its transactions stay, just «Без категории» (uncategorized), and
+		its icon is freed. Any change can be undone right away with «Отменить» (undo) at the bottom of
+		the screen.
 	</p>
 	<p class="muted">
 		"For whom" words («маме») and choosing «Другое» (other) are not remembered — that's a fix for
@@ -385,18 +438,112 @@
 
 <Section
 	lang="en"
+	id="apple-pay"
+	lead="Pay with your phone and the expense records itself: amount, shop and category. With no internet the payment waits on the iPhone and goes later."
+>
+	<Steps>
+		<Step title="Issue a key">
+			<p>
+				<a href="/settings#applepay">Settings → Apple Pay</a> →
+				<span class="key">Подключить</span> (Connect). Copy the key and the address — the key is shown
+				only once.
+			</p>
+		</Step>
+		<Step title="Create a queue folder">
+			<p>
+				In Files, open iCloud Drive → Shortcuts and create a folder named <code>FinTrack</code>.
+				Payments wait there until they are sent.
+			</p>
+		</Step>
+		<Step title="Build the “FinTrack: send” shortcut">
+			<p>It sends the queued files and deletes the ones that arrived.</p>
+		</Step>
+		<Step title="Add two automations">
+			<p>
+				“Transaction” saves every payment and calls “send” right away. “Time of Day” sends once a
+				day whatever couldn't go without internet.
+			</p>
+		</Step>
+	</Steps>
+
+	<h3>The “FinTrack: send” shortcut</h3>
+	<p>
+		Shortcuts → <span class="key">+</span>, name it <code>FinTrack: send</code> and add these actions:
+	</p>
+	<ol>
+		<li><b>Get Contents of Folder</b> — iCloud Drive → Shortcuts → FinTrack.</li>
+		<li><b>Repeat with Each</b> item in “Contents of Folder”.</li>
+		<li>
+			Inside the loop — <b>Get Contents of URL</b>: the address from settings (<code
+				>…/api/transactions</code
+			>), method <b>POST</b>, headers <code>Authorization</code> =
+			<code>Bearer</code>, a space and the key, and <code>Content-Type</code> =
+			<code>application/json</code>, request body — <b>File</b> → “Repeat Item”.
+		</li>
+		<li><b>Get Dictionary Value</b> for the key <code>ok</code> in “Contents of URL”.</li>
+		<li>
+			<b>If</b> “Dictionary Value” <b>has any value</b> → <b>Delete Files</b> “Repeat Item” with
+			“Confirm Before Deleting” off. <b>Otherwise</b> → <b>Show Notification</b> with “Contents of URL”
+			— it says what went wrong.
+		</li>
+	</ol>
+
+	<h3>The “Transaction” automation — save the payment</h3>
+	<p>
+		Shortcuts → Automation → <span class="key">+</span> → <b>Transaction</b>: pick your cards and
+		turn on <b>Run Immediately</b>. Actions:
+	</p>
+	<ol>
+		<li>
+			<b>Current Date</b> → <b>Format Date</b> with the custom format
+			<code>yyyyMMddHHmmssSSS</code>, and once more as <b>ISO 8601</b> with time.
+		</li>
+		<li><b>Random Number</b> between 1000 and 9999.</li>
+		<li>
+			<b>Dictionary</b> with text fields: <code>id</code> — the first date, a hyphen and the random
+			number; <code>amount</code> — Amount from Shortcut Input; <code>merchant</code> — Merchant;
+			<code>card</code> — Card or Pass; <code>date</code> — the ISO 8601 date.
+		</li>
+		<li><b>Set Name</b> of the dictionary: the same id followed by <code>.json</code>.</li>
+		<li>
+			<b>Save File</b>: “Ask Where to Save” off, subpath <code>FinTrack</code>.
+		</li>
+		<li><b>Run Shortcut</b> “FinTrack: send”.</li>
+	</ol>
+	<p>
+		Second automation: <b>Time of Day</b>, say 21:00 daily, <b>Run Immediately</b> →
+		<b>Run Shortcut</b> “FinTrack: send”.
+	</p>
+
+	<Callout>
+		Every payment arrives in the bot as a “📲 Оплата Apple Pay” card — change the category or delete
+		the record right there. Pick a category for an unknown shop and the bot remembers it. If you
+		paid in another currency (on a trip), the record goes to that currency's country.
+	</Callout>
+	<Callout kind="warn">
+		The automation fires only when you pay with your phone or watch in a shop — it doesn't see
+		online or in-app purchases. Sometimes it's late or fires on a declined payment: delete such a
+		record with the button on its card.
+	</Callout>
+</Section>
+
+<Section
+	lang="en"
 	id="site"
 	lead="Everything you record in the bot is on the website: by month, category and account."
 >
 	<Figure>
 		<SiteArt
-			label="The Monio window: sections column, the month's figures, spending by category and pace"
+			label="The FinTrack window: sidebar, the month's figures, spending by category and pace"
 		/>
 	</Figure>
 	<p>
-		The sections are in the column on the left (on a phone, in the bar at the bottom). The «+»
-		button at the top of the column adds a transaction from any section. Click a category, a table
-		cell or an account to see its transactions. The website interface is in Russian.
+		The sections are in the sidebar on the left (on a phone, in the bar at the bottom). At the top
+		of the sidebar are the country you keep records in (click it to switch) and «Новая операция»
+		(new transaction), which works from any section. The icon next to the logo, or <KbdGroup
+			><Kbd>Ctrl</Kbd><span>+</span><Kbd>B</Kbd></KbdGroup
+		>, collapses the sidebar into a narrow column of icons. Click a category, a table cell or an
+		account to see its transactions. The website interface is in Russian.
 	</p>
 	<div class="doc-table">
 		<table>
@@ -410,9 +557,14 @@
 					>
 				</tr>
 				<tr>
+					<td><span class="navcell"><NavIcon name="advisor" size={16} /> Наставник</span></td>
+					<td>Coach: the monthly goal — how much is saved, how much you can spend, past months.</td>
+				</tr>
+				<tr>
 					<td><span class="navcell"><NavIcon name="transactions" size={16} /> Операции</span></td>
 					<td
-						>Every record: filter by category, account and dates, search comments, export to CSV.</td
+						>Every record by day: filter by account, category and source, export to CSV. Deleted by
+						mistake — «Отменить» at the bottom brings it back.</td
 					>
 				</tr>
 				<tr>
@@ -421,7 +573,7 @@
 				</tr>
 				<tr>
 					<td><span class="navcell"><NavIcon name="categories" size={16} /> Категории</span></td>
-					<td>Names, icons, keywords for the bot and limits. Archive what you don't need.</td>
+					<td>Names, icons and keywords for the bot. Archive what you don't need.</td>
 				</tr>
 				<tr>
 					<td><span class="navcell"><NavIcon name="accounts" size={16} /> Счета</span></td>
@@ -440,38 +592,71 @@
 
 <Section
 	lang="en"
-	id="limits"
-	lead="Set how much you want to spend in a category each month, and Monio shows how much is left."
+	id="advisor"
+	lead="One goal — save your own amount every month, in any currency. The Coach tracks whether it's working and tells you how much you can spend."
 >
 	<Steps>
-		<Step title="Open Categories">
-			<p><a href="/categories">Категории</a> → «Изменить» (edit) next to the category.</p>
+		<Step title="Saved money — tell the bot">
+			<p>
+				<Copy text="нз 1000" /> or <Copy text="відклав 1000" /> — the bot moves the money from your main
+				account to the «Накопления» (savings) account, creating it if needed. On the website — the «Отложить»
+				(put aside) button in <a href="/advisor">Наставник</a> (Coach).
+			</p>
 		</Step>
-		<Step title="Enter the limit">
-			<p>The «Лимит в месяц» (monthly limit) field. Leave it empty for no limit.</p>
+		<Step title="See how much is left">
+			<p>
+				The «🐷 Відкласти» button in the bot or the <a href="/advisor">Наставник</a> (Coach) section:
+				how much of the goal you've saved and how much you can spend per day to still save the rest.
+			</p>
 		</Step>
 	</Steps>
-	<Figure caption="Example: how much of the limit is spent. Going over shows in red.">
-		<Bars
-			title="This month's limits"
-			of="of"
-			over="over the limit by"
-			items={[
-				{ icon: 'groceries', name: 'Groceries', spent: 3450, limit: 5000 },
-				{ icon: 'cafe', name: 'Cafés and restaurants', spent: 2400, limit: 2000 },
-				{ icon: 'transport', name: 'Transport', spent: 640, limit: 1500 }
-			]}
-		/>
-	</Figure>
+	<Callout>
+		Only <b>what you set aside yourself</b> counts toward the goal — not what's simply left on the
+		card. The goal starts at $100; change the amount and currency in
+		<a href="/advisor">Наставник</a> (Coach): «Изменить цель». A goal in another currency is converted
+		to your ledger currency at the current rate (dollar to hryvnia — NBU): you save in hryvnias, the goal
+		is, say, 100 francs. A new goal applies from this month on until you change it; past months keep the
+		goal they had.
+	</Callout>
 	<p>
-		The limit bar appears on the Overview. After each expense the bot says how much you've spent in
-		that category and warns you when the limit is exceeded. The month summary — <Copy
-			text="/month"
-		/> — lists every exceeded limit.
+		The Coach also tells you whether your income covers the goal in a usual month and how much you
+		can spend then. On the 1st the bot sends the result: whether you hit the goal and by how much,
+		and if not — why: the money was there but not set aside, income was lower than usual, or
+		spending was higher. Every Sunday — a weekly report (<Copy text="/week" />). Turn it off with
+		the button under the report or in <a href="/settings#reports">Настройки → Telegram</a>.
 	</p>
 </Section>
 
-<Section lang="en" id="accounts" lead="Monio works out how much money is on each account.">
+<Section
+	lang="en"
+	id="countries"
+	lead="Records are kept per country: pick a country and the website and the bot show only its records, in its currency."
+>
+	<Steps>
+		<Step title="Arrived in another country">
+			<p>
+				Send the bot <Copy text="країна Польща" /> (or tap «🌍 Країна» in «≡ Налаштування»), or pick the
+				country in <a href="/settings#country">Настройки</a>. The time zone switches to the local
+				one by itself.
+			</p>
+		</Step>
+		<Step title="Record as usual">
+			<p>
+				<Copy text="250 продукты" /> means 250 złoty in Poland. Totals, accounts, the Coach and the goal
+				are Polish only too, in złoty.
+			</p>
+		</Step>
+		<Step title="Back home — switch back">
+			<p><Copy text="країна Україна" /> — and everything is in hryvnias again.</p>
+		</Step>
+	</Steps>
+	<Callout>
+		Other countries' records don't disappear and aren't converted. To compare where you earned and
+		spent more, see <a href="/reports#countries">Аналитика</a> → «По странам».
+	</Callout>
+</Section>
+
+<Section lang="en" id="accounts" lead="FinTrack works out how much money is on each account.">
 	<Figure caption="How an account balance is calculated">
 		<Formula terms={['Opening balance', 'Income', 'Expenses', 'Transfers', 'Balance']} />
 	</Figure>
@@ -503,12 +688,15 @@
 			<Copy text="250 кофе нал" />
 		</li>
 		<li>
-			<b>Transfers</b> are made on the website: new transaction → «Перевод» (transfer) → from and to accounts.
-			The bot can't record transfers.
+			<b>Transfers</b> are made on the website: «Счета» (Accounts) → «Перевести» (transfer) — amount,
+			from and to. Before you confirm you see what each balance will become; afterwards there's «Отменить»
+			(undo). «Отложить сумму» (put aside) on an empty savings account opens a transfer straight into
+			it. The bot can't record transfers.
 		</li>
 		<li>
-			<b>Archive</b> hides an account but keeps its transactions. Only an account with no transactions
-			can be deleted for good.
+			<b>Archive</b> hides an account but keeps its transactions: the «···» menu → «Убрать в архив». Make
+			another account the main one first («Сделать основным»). Only an account with no transactions can
+			be deleted for good.
 		</li>
 	</ul>
 </Section>
@@ -519,7 +707,7 @@
 			{
 				icon: Lock,
 				title: 'Your own account',
-				text: 'Each person sees only their own transactions, accounts and categories. Someone else gets a separate account, created by the Monio owner.'
+				text: 'Each person sees only their own transactions, accounts and categories. Someone else gets a separate account, created by the FinTrack owner.'
 			},
 			{
 				icon: ShieldCheck,
@@ -590,27 +778,27 @@
 		</Faq>
 		<Faq q="Can I connect a second phone?">
 			<p>
-				Yes: <a href="/settings#telegram">Настройки → Telegram-бот</a> →
-				<span class="key">Подключить ещё один Telegram</span>.
+				Yes: <a href="/settings#telegram">Настройки → Telegram</a> →
+				<span class="key">Подключить ещё один</span>.
 			</p>
 		</Faq>
 		<Faq q="How do I export transactions to Excel?">
 			<p>
-				All transactions — <a href="/settings">Настройки → Данные</a> (Settings → Data). Only the
-				filtered ones — the «CSV» button in <a href="/transactions">Операции</a>. The file opens in
-				Excel and Google Sheets.
+				All transactions — <a href="/settings#data">Настройки → Общие</a> (Settings → General) →
+				«Скачать CSV». Only the filtered ones — «Скачать CSV» in
+				<a href="/transactions">Операции</a>. The file opens in Excel and Google Sheets.
 			</p>
 		</Faq>
 		<Faq q="An expense landed on the wrong day">
 			<p>
-				Check your time zone: <a href="/settings">Настройки → Профиль</a> (Settings → Profile). Monio
+				Check your time zone: <a href="/settings#region">Настройки → Общие</a> (Settings → General). FinTrack
 				uses it to decide where a day and a month end.
 			</p>
 		</Faq>
 		<Faq q="How do I turn on dark mode?">
 			<p>
-				<a href="/settings">Настройки</a> → «Режим» (mode): light, dark or follow the system. The side
-				column colour is there too.
+				<a href="/settings#appearance">Настройки → Общие</a> → «Тема» (theme): light, dark or follow the
+				system.
 			</p>
 		</Faq>
 		<Faq q="The bot doesn't answer">

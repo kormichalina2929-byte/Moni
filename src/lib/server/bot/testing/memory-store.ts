@@ -9,7 +9,11 @@ import {
 	DEFAULT_EXPENSE_CATEGORIES,
 	DEFAULT_INCOME_CATEGORIES
 } from '../../finance/defaults.ts';
+import { monthKeyOf } from '../../../date.ts';
 import { pendingFields } from '../store.ts';
+import type { MonthCell, UsdRates } from '../../../advisor.ts';
+import type { GoalChange, GoalPlan } from '../../../goal.ts';
+import type { Ledger } from '../../../countries.ts';
 import type {
 	Account,
 	AccountType,
@@ -18,14 +22,30 @@ import type {
 	Kind,
 	LearnWord,
 	Link,
+	NewTransfer,
 	NewTx,
 	Range,
+	Recipient,
+	ReportKind,
 	Tx,
 	TxPatch,
 	TxType
 } from '../store.ts';
 
-type UserRow = { id: string; tz: string; initialized: boolean };
+type UserRow = {
+	id: string;
+	tz: string;
+	initialized: boolean;
+	weeklyReport: boolean;
+	monthlyReport: boolean;
+	lastWeeklyReport: string | null;
+	lastMonthlyReport: string | null;
+	/** цель до первой своей — в долларах */
+	goalUsd: number;
+	/** свои цели: с какого месяца сколько и в какой валюте */
+	goals: GoalChange[];
+	country: string;
+};
 type LinkRow = {
 	telegramId: bigint;
 	userId: string;
@@ -41,6 +61,9 @@ type AccountRow = Account & {
 	archived: boolean;
 	sortOrder: number;
 	openingBalance: number;
+	/** страна и валюта начального остатка */
+	country: string;
+	currency: string;
 	seq: number;
 };
 type TxRow = {
@@ -53,7 +76,10 @@ type TxRow = {
 	categoryId: string | null;
 	accountId: string;
 	toAccountId: string | null;
-	source: 'WEB' | 'TELEGRAM';
+	country: string;
+	currency: string;
+	source: 'WEB' | 'TELEGRAM' | 'APPLE_PAY';
+	externalId?: string;
 	seq: number;
 };
 
@@ -71,6 +97,16 @@ export function memoryStore() {
 	const categories: CategoryRow[] = [];
 	const accounts: AccountRow[] = [];
 	const txs: TxRow[] = [];
+	/** сколько валюты за $1: 40 ₴ — чтобы $100 = 4 000 ₴ и в тестах легко считать; 1 CHF = 50 ₴ */
+	const usdPer: Record<string, number> = { UAH: 40, EUR: 0.9, PLN: 4, USD: 1, CHF: 0.8 };
+	const rates = (currency: string): UsdRates => ({
+		current: usdPer[currency] ?? 1,
+		date: '2026-11-20',
+		monthEnd: {}
+	});
+	/** запись страны ledger */
+	const ofLedger = (t: { country: string; currency: string }, l: Ledger) =>
+		t.country === l.country && t.currency === l.currency;
 
 	const calls: Record<string, number> = {};
 	const failures = new Set<string>();
@@ -84,14 +120,16 @@ export function memoryStore() {
 		name,
 		icon,
 		keywords,
-		monthlyBudget
+		monthlyBudget,
+		essential
 	}: CategoryRow): Category => ({
 		id,
 		kind,
 		name,
 		icon,
 		keywords: [...keywords],
-		monthlyBudget
+		monthlyBudget,
+		essential
 	});
 	const toAccount = ({ id, name, icon, type, isDefault }: AccountRow): Account => ({
 		id,
@@ -109,6 +147,8 @@ export function memoryStore() {
 			id: row.id,
 			type: row.type,
 			amount: row.amount,
+			country: row.country,
+			currency: row.currency,
 			occurredAt: new Date(row.occurredAt),
 			note: row.note,
 			category: category ? toCategory(category) : null,
@@ -133,6 +173,7 @@ export function memoryStore() {
 					icon: c.icon,
 					keywords: [...c.keywords],
 					monthlyBudget: null,
+					essential: c.essential ?? false,
 					archived: false,
 					sortOrder: i,
 					seq: seq()
@@ -152,6 +193,8 @@ export function memoryStore() {
 					archived: false,
 					sortOrder: i,
 					openingBalance: 0,
+					country: 'UA',
+					currency: 'UAH',
 					seq: seq()
 				})
 			);
@@ -172,13 +215,16 @@ export function memoryStore() {
 			const link = links.get(telegramId);
 			if (!link) return null;
 			initialize(link.userId);
+			const user = users.get(link.userId)!;
 			return {
 				telegramId,
 				userId: link.userId,
-				tz: users.get(link.userId)!.tz,
+				tz: user.tz,
 				pendingCategoryId: link.pendingCategoryId,
 				pendingEdit: link.pendingEdit,
-				pendingAt: link.pendingAt
+				pendingAt: link.pendingAt,
+				weeklyReport: user.weeklyReport,
+				country: user.country
 			};
 		}),
 
@@ -244,18 +290,44 @@ export function memoryStore() {
 			if (c) c.keywords.push(word);
 		}),
 
-		createTx: track('createTx', (input: NewTx) => {
+		createTx: track('createTx', ({ ledger, source = 'TELEGRAM', ...input }: NewTx) => {
+			// как уникальный индекс (userId, externalId) в базе
+			if (
+				input.externalId &&
+				txs.some((t) => t.userId === input.userId && t.externalId === input.externalId)
+			)
+				throw new Error('Unique constraint failed on the fields: (`userId`,`externalId`)');
 			const row: TxRow = {
 				id: newId(),
 				...input,
+				...ledger,
 				occurredAt: new Date(input.occurredAt),
 				toAccountId: null,
+				source,
+				seq: seq()
+			};
+			txs.push(row);
+			return full(row);
+		}),
+
+		createTransfer: track('createTransfer', ({ ledger, ...input }: NewTransfer) => {
+			const row: TxRow = {
+				id: newId(),
+				...input,
+				...ledger,
+				type: 'TRANSFER',
+				categoryId: null,
+				occurredAt: new Date(input.occurredAt),
 				source: 'TELEGRAM',
 				seq: seq()
 			};
 			txs.push(row);
 			return full(row);
 		}),
+
+		addSavingsAccount: track('addSavingsAccount', (userId: string) =>
+			toAccount(addAccount(userId, 'Накопления', { type: 'SAVINGS', icon: 'savings' }))
+		),
 
 		tx: track('tx', (userId: string, id: string) => {
 			const row = txs.find((t) => t.id === id && t.userId === userId);
@@ -287,58 +359,195 @@ export function memoryStore() {
 			return last ? full(last) : null;
 		}),
 
-		between: track('between', (userId: string, range: Range) =>
+		txByExternalId: track('txByExternalId', (userId: string, externalId: string) => {
+			const row = txs.find((t) => t.userId === userId && t.externalId === externalId);
+			return row ? full(row) : null;
+		}),
+
+		lastCountryWith: track('lastCountryWith', (userId: string, currency: string) => {
+			const mine = txs
+				.filter((t) => t.userId === userId && t.currency === currency)
+				.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
+			return mine[0]?.country ?? null;
+		}),
+
+		between: track('between', (userId: string, range: Range, ledger: Ledger) =>
 			txs
-				.filter((t) => t.userId === userId && inRange(t.occurredAt, range))
+				.filter((t) => t.userId === userId && ofLedger(t, ledger) && inRange(t.occurredAt, range))
 				.sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())
 				.map(full)
 		),
 
-		recent: track('recent', (userId: string, skip: number, take: number) =>
+		recent: track('recent', (userId: string, skip: number, take: number, ledger: Ledger) =>
 			txs
-				.filter((t) => t.userId === userId)
+				.filter((t) => t.userId === userId && ofLedger(t, ledger))
 				.sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime() || (b.id > a.id ? 1 : -1))
 				.slice(skip, skip + take)
 				.map(full)
 		),
 
-		totals: track('totals', (userId: string, range: Range) => {
+		totals: track('totals', (userId: string, range: Range, ledger: Ledger) => {
 			const out = { income: 0, expense: 0 };
 			for (const t of txs)
-				if (t.userId === userId && inRange(t.occurredAt, range)) {
+				if (t.userId === userId && ofLedger(t, ledger) && inRange(t.occurredAt, range)) {
 					if (t.type === 'INCOME') out.income += t.amount;
 					if (t.type === 'EXPENSE') out.expense += t.amount;
 				}
 			return out;
 		}),
 
-		spentByCategory: track('spentByCategory', (userId: string, range: Range) => {
+		spentByCategory: track('spentByCategory', (userId: string, range: Range, ledger: Ledger) => {
 			const out = new Map<string | null, number>();
 			for (const t of txs)
-				if (t.userId === userId && t.type === 'EXPENSE' && inRange(t.occurredAt, range))
+				if (
+					t.userId === userId &&
+					ofLedger(t, ledger) &&
+					t.type === 'EXPENSE' &&
+					inRange(t.occurredAt, range)
+				)
 					out.set(t.categoryId, (out.get(t.categoryId) ?? 0) + t.amount);
 			return out;
 		}),
 
-		balances: track('balances', (userId: string) => {
+		balances: track('balances', (userId: string, ledger: Ledger) => {
 			const out = new Map<string, number>();
-			for (const a of accounts) if (a.userId === userId) out.set(a.id, a.openingBalance);
+			for (const a of accounts)
+				if (a.userId === userId) out.set(a.id, ofLedger(a, ledger) ? a.openingBalance : 0);
 			for (const t of txs) {
-				if (t.userId !== userId) continue;
-				const delta = t.type === 'INCOME' ? t.amount : -t.amount;
+				if (t.userId !== userId || !ofLedger(t, ledger)) continue;
+				const delta = t.type === 'INCOME' || t.type === 'DEPOSIT' ? t.amount : -t.amount;
 				out.set(t.accountId, (out.get(t.accountId) ?? 0) + delta);
 				if (t.type === 'TRANSFER' && t.toAccountId)
 					out.set(t.toAccountId, (out.get(t.toAccountId) ?? 0) + t.amount);
 			}
 			return out;
-		})
+		}),
+
+		monthCells: track('monthCells', (userId: string, tz: string, range: Range, ledger: Ledger) => {
+			const out = new Map<string, MonthCell>();
+			for (const t of txs) {
+				if (
+					t.userId !== userId ||
+					!ofLedger(t, ledger) ||
+					(t.type !== 'INCOME' && t.type !== 'EXPENSE') ||
+					!inRange(t.occurredAt, range)
+				)
+					continue;
+				const month = monthKeyOf(t.occurredAt, tz);
+				const key = `${month}|${t.type}|${t.categoryId}`;
+				const cell = out.get(key) ?? { month, type: t.type, categoryId: t.categoryId, total: 0 };
+				cell.total += t.amount;
+				out.set(key, cell);
+			}
+			return [...out.values()];
+		}),
+
+		savedByMonth: track(
+			'savedByMonth',
+			(userId: string, tz: string, range: Range, ledger: Ledger) => {
+				const type = (id: string | null) => accounts.find((a) => a.id === id)?.type;
+				const out = new Map<string, number>();
+				for (const t of txs) {
+					if (
+						t.userId !== userId ||
+						!ofLedger(t, ledger) ||
+						t.type !== 'TRANSFER' ||
+						!inRange(t.occurredAt, range)
+					)
+						continue;
+					const into = type(t.toAccountId) === 'SAVINGS';
+					if (into === (type(t.accountId) === 'SAVINGS')) continue;
+					const month = monthKeyOf(t.occurredAt, tz);
+					out.set(month, (out.get(month) ?? 0) + (into ? t.amount : -t.amount));
+				}
+				return out;
+			}
+		),
+
+		firstTxAt: track('firstTxAt', (userId: string, ledger: Ledger) => {
+			const mine = txs.filter(
+				(t) =>
+					t.userId === userId &&
+					ofLedger(t, ledger) &&
+					(t.type === 'INCOME' || t.type === 'EXPENSE')
+			);
+			if (!mine.length) return null;
+			return new Date(Math.min(...mine.map((t) => t.occurredAt.getTime())));
+		}),
+
+		goalPlan: track('goalPlan', (userId: string): GoalPlan => {
+			const user = users.get(userId);
+			return {
+				base: { value: user?.goalUsd ?? 100, currency: 'USD' },
+				changes: [...(user?.goals ?? [])].sort((a, b) => (a.month < b.month ? -1 : 1))
+			};
+		}),
+
+		usdRates: track('usdRates', (_now: Date, currency: string) => rates(currency)),
+
+		setCountry: track('setCountry', (userId: string, country: string, tz: string) => {
+			const user = users.get(userId)!;
+			user.country = country;
+			user.tz = tz;
+		}),
+
+		setWeeklyReport: track('setWeeklyReport', (userId: string, on: boolean) => {
+			users.get(userId)!.weeklyReport = on;
+		}),
+
+		reportRecipients: track('reportRecipients', (): Recipient[] =>
+			[...users.values()]
+				.map((u) => ({
+					userId: u.id,
+					tz: u.tz,
+					telegramIds: [...links.values()]
+						.filter((l) => l.userId === u.id)
+						.map((l) => l.telegramId),
+					weeklyReport: u.weeklyReport,
+					monthlyReport: u.monthlyReport,
+					lastWeeklyReport: u.lastWeeklyReport,
+					lastMonthlyReport: u.lastMonthlyReport,
+					country: u.country
+				}))
+				.filter((r) => r.telegramIds.length > 0)
+		),
+
+		claimReport: track('claimReport', (userId: string, kind: ReportKind, key: string) => {
+			const user = users.get(userId);
+			if (!user) return false;
+			const field = kind === 'weekly' ? 'lastWeeklyReport' : 'lastMonthlyReport';
+			const last = user[field];
+			if (last !== null && last >= key) return false;
+			user[field] = key;
+			return true;
+		}),
+
+		releaseReport: track(
+			'releaseReport',
+			(userId: string, kind: ReportKind, key: string, prev: string | null) => {
+				const user = users.get(userId);
+				const field = kind === 'weekly' ? 'lastWeeklyReport' : 'lastMonthlyReport';
+				if (user && user[field] === key) user[field] = prev;
+			}
+		)
 	};
 
 	// ── Наполнение для тестов ───────────────────────────────────────────
 
 	function addUser({ tz = 'Europe/Kyiv', initialized = true } = {}) {
 		const id = newId();
-		users.set(id, { id, tz, initialized: false });
+		users.set(id, {
+			id,
+			tz,
+			initialized: false,
+			weeklyReport: true,
+			monthlyReport: true,
+			lastWeeklyReport: null,
+			lastMonthlyReport: null,
+			goalUsd: 100,
+			goals: [],
+			country: 'UA'
+		});
 		if (initialized) initialize(id);
 		return id;
 	}
@@ -374,7 +583,13 @@ export function memoryStore() {
 	function addAccount(
 		userId: string,
 		name: string,
-		{ type = 'OTHER' as AccountType, icon = 'wallet', openingBalance = 0 } = {}
+		{
+			type = 'OTHER' as AccountType,
+			icon = 'wallet',
+			openingBalance = 0,
+			country = 'UA',
+			currency = 'UAH'
+		} = {}
 	): AccountRow {
 		const row: AccountRow = {
 			id: newId(),
@@ -386,6 +601,8 @@ export function memoryStore() {
 			archived: false,
 			sortOrder: accounts.filter((a) => a.userId === userId).length,
 			openingBalance,
+			country,
+			currency,
 			seq: seq()
 		};
 		accounts.push(row);
@@ -404,6 +621,8 @@ export function memoryStore() {
 			categoryId: null,
 			accountId: accounts.find((a) => a.userId === userId && a.isDefault)!.id,
 			toAccountId: null,
+			country: 'UA',
+			currency: 'UAH',
 			source: 'WEB',
 			...t,
 			seq: seq()
@@ -420,6 +639,7 @@ export function memoryStore() {
 		categories,
 		accounts,
 		txs,
+		usdPer,
 		calls,
 		/** следующий вызов метода бросит ошибку */
 		failNext: (method: keyof BotStore) => failures.add(method),

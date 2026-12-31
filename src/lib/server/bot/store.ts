@@ -7,13 +7,31 @@
  * приходил за минимум обращений к базе.
  */
 import type { Prisma, PrismaClient } from '../prisma/client.ts';
+import type { AdvisorSource, MonthCell, UsdRates } from '../../advisor.ts';
 import { initializeUser } from '../finance/defaults.ts';
-import { accountBalances, totalsByCategory, totalsByType, type Range } from '../finance/stats.ts';
+import { goalPlan } from '../finance/goal.ts';
+import type { GoalPlan } from '../../goal.ts';
+import { usdRates } from '../rates.ts';
+import type { Ledger } from '../../countries.ts';
+import {
+	accountBalances,
+	cellsByMonth,
+	firstTxAt,
+	inLedger,
+	savedByMonth,
+	totalsByCategory,
+	totalsByType,
+	type Range
+} from '../finance/stats.ts';
 
 export type { Range };
 
 export type Kind = 'EXPENSE' | 'INCOME';
-export type TxType = 'EXPENSE' | 'INCOME' | 'TRANSFER';
+/** DEPOSIT — внесли деньги, которые просто есть: остаток растёт, но это не доход. */
+export type TxType = 'EXPENSE' | 'INCOME' | 'TRANSFER' | 'DEPOSIT';
+
+/** У расхода и дохода есть категория; у перевода и внесения — нет. */
+export const hasCategory = (type: TxType): type is Kind => type === 'EXPENSE' || type === 'INCOME';
 export type AccountType = 'CARD' | 'CASH' | 'SAVINGS' | 'OTHER';
 
 export type Category = {
@@ -23,6 +41,8 @@ export type Category = {
 	icon: string;
 	keywords: string[];
 	monthlyBudget: number | null;
+	/** обязательная трата — наставник не предлагает её урезать */
+	essential: boolean;
 };
 
 export type Account = {
@@ -36,8 +56,11 @@ export type Account = {
 export type Tx = {
 	id: string;
 	type: TxType;
-	/** копейки, всегда > 0 */
+	/** сотые доли валюты записи, всегда > 0 */
 	amount: number;
+	/** страна (ISO 3166) и валюта (ISO 4217) записи — в этой валюте и показываем сумму */
+	country: string;
+	currency: string;
 	occurredAt: Date;
 	note: string | null;
 	category: Category | null;
@@ -53,16 +76,51 @@ export type Link = {
 	/** правим запись: «a:<id записи>:<id сообщения>» — ждём сумму, «n:…» — описание */
 	pendingEdit: string | null;
 	pendingAt: Date | null;
+	/** присылать ли отчёт в воскресенье */
+	weeklyReport: boolean;
+	/** страна, в которой сейчас ведётся учёт (ISO 3166): бот видит только её записи */
+	country: string;
 };
+
+/** Кому и что из отчётов пора прислать (рассылка по расписанию). */
+export type Recipient = {
+	userId: string;
+	tz: string;
+	telegramIds: bigint[];
+	weeklyReport: boolean;
+	monthlyReport: boolean;
+	lastWeeklyReport: string | null;
+	lastMonthlyReport: string | null;
+	country: string;
+};
+
+export type ReportKind = 'weekly' | 'monthly';
 
 export type NewTx = {
 	userId: string;
-	type: Kind;
+	/** DEPOSIT — без категории */
+	type: Kind | 'DEPOSIT';
 	amount: number;
 	occurredAt: Date;
 	accountId: string;
 	categoryId: string | null;
 	note: string | null;
+	/** страна и валюта, где записано, — текущая страна человека */
+	ledger: Ledger;
+	/** откуда запись; по умолчанию — Telegram */
+	source?: 'TELEGRAM' | 'APPLE_PAY';
+	/** ID операции с телефона: второй раз ту же не запишем */
+	externalId?: string;
+};
+
+export type NewTransfer = {
+	userId: string;
+	amount: number;
+	occurredAt: Date;
+	accountId: string;
+	toAccountId: string;
+	note: string | null;
+	ledger: Ledger;
 };
 
 export type TxPatch = Partial<{
@@ -74,7 +132,7 @@ export type TxPatch = Partial<{
 	note: string | null;
 }>;
 
-export interface BotStore {
+export interface BotStore extends AdvisorSource {
 	/** Привязка Telegram → пользователь; заодно создаёт стартовые счета и категории. */
 	link(telegramId: bigint): Promise<Link | null>;
 	/**
@@ -99,22 +157,70 @@ export interface BotStore {
 	setDefaultAccount(userId: string, accountId: string): Promise<boolean>;
 	addKeyword(userId: string, categoryId: string, word: string): Promise<void>;
 
+	/** Записать в стране input.ledger — там, где человек сейчас. */
 	createTx(input: NewTx): Promise<Tx>;
+	/** Перевод между своими счетами — так записываем отложенное («нз 1000»). */
+	createTransfer(input: NewTransfer): Promise<Tx>;
+	/** Счёта «Накопления» нет — заводим его, чтобы было куда откладывать. */
+	addSavingsAccount(userId: string): Promise<Account>;
 	/** null — операции нет или она чужая. */
 	tx(userId: string, id: string): Promise<Tx | null>;
 	updateTx(userId: string, id: string, patch: TxPatch, learn?: LearnWord): Promise<Tx | null>;
 	deleteTx(userId: string, id: string): Promise<Tx | null>;
 	/** Последняя записанная (по времени создания, а не операции). */
 	lastCreated(userId: string): Promise<Tx | null>;
-	/** Операции за период, по времени. */
-	between(userId: string, range: Range): Promise<Tx[]>;
-	/** Последние по времени операции, с пропуском skip. */
-	recent(userId: string, skip: number, take: number): Promise<Tx[]>;
+	/** Запись с ID операции с телефона (Apple Pay); null — такой ещё нет. */
+	txByExternalId(userId: string, externalId: string): Promise<Tx | null>;
+	/** Страна последней записи в валюте currency; null — в ней ещё не записывал. */
+	lastCountryWith(userId: string, currency: string): Promise<string | null>;
+	// Дальше — только записи страны ledger, в её валюте: другие страны не видны.
 
-	totals(userId: string, range: Range): Promise<{ income: number; expense: number }>;
+	/** Операции за период, по времени. */
+	between(userId: string, range: Range, ledger: Ledger): Promise<Tx[]>;
+	/** Последние по времени операции, с пропуском skip. */
+	recent(userId: string, skip: number, take: number, ledger: Ledger): Promise<Tx[]>;
+
+	totals(
+		userId: string,
+		range: Range,
+		ledger: Ledger
+	): Promise<{ income: number; expense: number }>;
 	/** categoryId → расходы за период; ключ null — без категории. */
-	spentByCategory(userId: string, range: Range): Promise<Map<string | null, number>>;
-	balances(userId: string): Promise<Map<string, number>>;
+	spentByCategory(
+		userId: string,
+		range: Range,
+		ledger: Ledger
+	): Promise<Map<string | null, number>>;
+	balances(userId: string, ledger: Ledger): Promise<Map<string, number>>;
+	/** Доходы и расходы по месяцам и категориям — для наставника. */
+	monthCells(userId: string, tz: string, range: Range, ledger: Ledger): Promise<MonthCell[]>;
+	/** Отложено по месяцам: переводы на «Накопления» минус обратно. */
+	savedByMonth(
+		userId: string,
+		tz: string,
+		range: Range,
+		ledger: Ledger
+	): Promise<Map<string, number>>;
+	/** Самая ранняя операция в этой стране — начало учёта. */
+	firstTxAt(userId: string, ledger: Ledger): Promise<Date | null>;
+	/** Цели наставника по месяцам: сколько откладывать и в какой валюте. */
+	goalPlan(userId: string): Promise<GoalPlan>;
+	/** Сколько валюты currency за $1 (в тестах — постоянный курс). */
+	usdRates(now: Date, currency: string): Promise<UsdRates>;
+	/** Сменить страну, в которой ведётся учёт, и часовой пояс вместе с ней. */
+	setCountry(userId: string, country: string, tz: string): Promise<void>;
+
+	/** Включить или выключить отчёт по воскресеньям. */
+	setWeeklyReport(userId: string, on: boolean): Promise<void>;
+	/** Пользователи с привязанным Telegram — для рассылки отчётов. */
+	reportRecipients(): Promise<Recipient[]>;
+	/**
+	 * Забронировать отправку отчёта за период key: true, только если его ещё не
+	 * отправляли (last < key). Две рассылки одновременно не пришлют его дважды.
+	 */
+	claimReport(userId: string, kind: ReportKind, key: string): Promise<boolean>;
+	/** Отчёт не ушёл — вернуть прежнюю отметку, чтобы следующая рассылка попробовала снова. */
+	releaseReport(userId: string, kind: ReportKind, key: string, prev: string | null): Promise<void>;
 }
 
 /** Слово, которое запоминаем за категорией вместе со сменой категории. */
@@ -163,6 +269,18 @@ export function withLinkCache(store: BotStore, ttlMs = LINK_CACHE_MS): BotStore 
 			await store.setPendingEdit(telegramId, edit);
 			const hit = cache.get(telegramId);
 			if (hit) Object.assign(hit.link, pendingFields(null, edit));
+		},
+		async setWeeklyReport(userId, on) {
+			await store.setWeeklyReport(userId, on);
+			for (const hit of cache.values()) if (hit.link.userId === userId) hit.link.weeklyReport = on;
+		},
+		async setCountry(userId, country, tz) {
+			await store.setCountry(userId, country, tz);
+			for (const hit of cache.values()) {
+				if (hit.link.userId !== userId) continue;
+				hit.link.country = country;
+				hit.link.tz = tz;
+			}
 		}
 	};
 }
@@ -177,7 +295,8 @@ const CATEGORY_FIELDS = {
 	name: true,
 	icon: true,
 	keywords: true,
-	monthlyBudget: true
+	monthlyBudget: true,
+	essential: true
 } satisfies Prisma.CategorySelect;
 
 const ACCOUNT_FIELDS = {
@@ -192,6 +311,8 @@ const TX_FIELDS = {
 	id: true,
 	type: true,
 	amount: true,
+	country: true,
+	currency: true,
 	occurredAt: true,
 	note: true,
 	category: { select: CATEGORY_FIELDS },
@@ -216,7 +337,14 @@ export function prismaStore(db: PrismaClient): BotStore {
 					pendingCategoryId: true,
 					pendingEdit: true,
 					pendingAt: true,
-					user: { select: { timezone: true, initializedAt: true } }
+					user: {
+						select: {
+							timezone: true,
+							initializedAt: true,
+							weeklyReport: true,
+							country: true
+						}
+					}
 				}
 			});
 			if (!link) return null;
@@ -227,7 +355,9 @@ export function prismaStore(db: PrismaClient): BotStore {
 				tz: link.user.timezone,
 				pendingCategoryId: link.pendingCategoryId,
 				pendingEdit: link.pendingEdit,
-				pendingAt: link.pendingAt
+				pendingAt: link.pendingAt,
+				weeklyReport: link.user.weeklyReport,
+				country: link.user.country
 			};
 		},
 
@@ -298,8 +428,31 @@ export function prismaStore(db: PrismaClient): BotStore {
 			});
 		},
 
-		createTx: (input) =>
-			db.transaction.create({ data: { ...input, source: 'TELEGRAM' }, select: TX_FIELDS }),
+		createTx: ({ ledger, source = 'TELEGRAM', ...input }) =>
+			db.transaction.create({
+				data: { ...input, ...inLedger(ledger), source },
+				select: TX_FIELDS
+			}),
+
+		createTransfer: ({ ledger, ...input }) =>
+			db.transaction.create({
+				data: {
+					...input,
+					...inLedger(ledger),
+					type: 'TRANSFER',
+					categoryId: null,
+					source: 'TELEGRAM'
+				},
+				select: TX_FIELDS
+			}),
+
+		async addSavingsAccount(userId) {
+			const count = await db.account.count({ where: { userId } });
+			return db.account.create({
+				data: { userId, name: 'Накопления', type: 'SAVINGS', icon: 'savings', sortOrder: count },
+				select: ACCOUNT_FIELDS
+			});
+		},
 
 		tx: (userId, id) => db.transaction.findFirst({ where: { id, userId }, select: TX_FIELDS }),
 
@@ -332,24 +485,94 @@ export function prismaStore(db: PrismaClient): BotStore {
 				select: TX_FIELDS
 			}),
 
-		between: (userId, range) =>
+		txByExternalId: (userId, externalId) =>
+			db.transaction.findUnique({
+				where: { userId_externalId: { userId, externalId } },
+				select: TX_FIELDS
+			}),
+
+		async lastCountryWith(userId, currency) {
+			const row = await db.transaction.findFirst({
+				where: { userId, currency },
+				orderBy: { occurredAt: 'desc' },
+				select: { country: true }
+			});
+			return row?.country ?? null;
+		},
+
+		between: (userId, range, ledger) =>
 			db.transaction.findMany({
-				where: { userId, occurredAt: { gte: range.start, lt: range.end } },
+				where: { userId, ...inLedger(ledger), occurredAt: { gte: range.start, lt: range.end } },
 				orderBy: { occurredAt: 'asc' },
 				select: TX_FIELDS
 			}),
 
-		recent: (userId, skip, take) =>
+		recent: (userId, skip, take, ledger) =>
 			db.transaction.findMany({
-				where: { userId },
+				where: { userId, ...inLedger(ledger) },
 				orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
 				skip,
 				take,
 				select: TX_FIELDS
 			}),
 
-		totals: (userId, range) => totalsByType(db, userId, range),
-		spentByCategory: (userId, range) => totalsByCategory(db, userId, range, 'EXPENSE'),
-		balances: (userId) => accountBalances(db, userId)
+		totals: (userId, range, ledger) => totalsByType(db, userId, range, ledger),
+		spentByCategory: (userId, range, ledger) =>
+			totalsByCategory(db, userId, range, 'EXPENSE', ledger),
+		balances: (userId, ledger) => accountBalances(db, userId, ledger),
+		monthCells: (userId, tz, range, ledger) => cellsByMonth(db, userId, tz, range, ledger),
+		savedByMonth: (userId, tz, range, ledger) => savedByMonth(db, userId, tz, range, ledger),
+		firstTxAt: (userId, ledger) => firstTxAt(db, userId, ledger),
+		goalPlan: (userId) => goalPlan(db, userId),
+		usdRates: (now, currency) => usdRates(now, currency),
+
+		async setCountry(userId, country, tz) {
+			await db.user.update({ where: { id: userId }, data: { country, timezone: tz } });
+		},
+
+		async setWeeklyReport(userId, on) {
+			await db.user.update({ where: { id: userId }, data: { weeklyReport: on } });
+		},
+
+		async reportRecipients() {
+			const users = await db.user.findMany({
+				where: { telegramLinks: { some: {} } },
+				select: {
+					id: true,
+					timezone: true,
+					weeklyReport: true,
+					monthlyReport: true,
+					lastWeeklyReport: true,
+					lastMonthlyReport: true,
+					country: true,
+					telegramLinks: { select: { telegramId: true }, orderBy: { createdAt: 'asc' } }
+				}
+			});
+			return users.map((u) => ({
+				userId: u.id,
+				tz: u.timezone,
+				telegramIds: u.telegramLinks.map((l) => l.telegramId),
+				weeklyReport: u.weeklyReport,
+				monthlyReport: u.monthlyReport,
+				lastWeeklyReport: u.lastWeeklyReport,
+				lastMonthlyReport: u.lastMonthlyReport,
+				country: u.country
+			}));
+		},
+
+		async claimReport(userId, kind, key) {
+			const field = kind === 'weekly' ? 'lastWeeklyReport' : 'lastMonthlyReport';
+			// одно условное обновление: из двух одновременных рассылок пройдёт только одна
+			const { count } = await db.user.updateMany({
+				where: { id: userId, OR: [{ [field]: null }, { [field]: { lt: key } }] },
+				data: { [field]: key }
+			});
+			return count === 1;
+		},
+
+		async releaseReport(userId, kind, key, prev) {
+			const field = kind === 'weekly' ? 'lastWeeklyReport' : 'lastMonthlyReport';
+			await db.user.updateMany({ where: { id: userId, [field]: key }, data: { [field]: prev } });
+		}
 	};
 }

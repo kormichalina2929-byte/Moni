@@ -1,4 +1,6 @@
 import { db } from '$lib/server/db';
+import { prismaStore } from '$lib/server/bot/store';
+import { loadAdvice } from '$lib/advisor';
 import {
 	accountBalances,
 	expenseByDay,
@@ -13,12 +15,15 @@ import {
 	shiftMonth,
 	zonedParts
 } from '$lib/date';
+import { ledgerOf } from '$lib/countries';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
 	const user = locals.user!;
 	const tz = user.timezone;
 	const now = new Date();
+	// только записи страны, в которой сейчас ведётся учёт
+	const ledger = ledgerOf(user.country);
 	const thisMonth = currentMonthKey(tz);
 	const m = url.searchParams.get('m');
 	const month = isMonthKey(m) && m <= thisMonth ? m : thisMonth;
@@ -42,37 +47,56 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		prevTotals,
 		expByCat,
 		prevExpByCat,
-		incByCat,
+		anyTx,
 		daily,
 		prevDaily,
 		balances,
 		categories,
 		accounts,
-		recent
+		recent,
+		advice
 	] = await Promise.all([
-		totalsByType(db, user.id, range),
-		totalsByType(db, user.id, prevComparable),
-		totalsByCategory(db, user.id, range, 'EXPENSE'),
-		totalsByCategory(db, user.id, prevRange, 'EXPENSE'),
-		totalsByCategory(db, user.id, range, 'INCOME'),
-		expenseByDay(db, user.id, tz, range),
-		expenseByDay(db, user.id, tz, prevRange),
-		accountBalances(db, user.id),
+		totalsByType(db, user.id, range, ledger),
+		totalsByType(db, user.id, prevComparable, ledger),
+		totalsByCategory(db, user.id, range, 'EXPENSE', ledger),
+		// «131,48 € меньше, чем к 18 ноября» — с тем же отрезком прошлого месяца
+		totalsByCategory(db, user.id, prevComparable, 'EXPENSE', ledger),
+		// были ли записи вообще — иначе «Запиши первую операцию»
+		db.transaction.findFirst({
+			where: { userId: user.id, country: ledger.country, currency: ledger.currency },
+			select: { id: true }
+		}),
+		expenseByDay(db, user.id, tz, range, ledger),
+		expenseByDay(db, user.id, tz, prevRange, ledger),
+		accountBalances(db, user.id, ledger),
 		db.category.findMany({ where: { userId: user.id } }),
 		db.account.findMany({
 			where: { userId: user.id, archived: false },
 			orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
 		}),
 		db.transaction.findMany({
-			where: { userId: user.id, occurredAt: { gte: range.start, lt: range.end } },
+			where: {
+				userId: user.id,
+				country: ledger.country,
+				currency: ledger.currency,
+				occurredAt: { gte: range.start, lt: range.end }
+			},
 			include: {
 				category: { select: { id: true, name: true, icon: true } },
 				account: { select: { id: true, name: true, icon: true } },
 				toAccount: { select: { id: true, name: true, icon: true } }
 			},
 			orderBy: [{ occurredAt: 'desc' }, { createdAt: 'desc' }],
-			take: 7
-		})
+			take: 5
+		}),
+		// наставник — только для текущего месяца: «сколько можно тратить в день»
+		isCurrent
+			? loadAdvice(prismaStore(db), { id: user.id, tz, ledger }, now).catch((err) => {
+					// курса валюты нет — обзор без полоски наставника, но не падает
+					console.error('[overview] наставник:', err);
+					return null;
+				})
+			: null
 	]);
 
 	const catById = new Map(categories.map((c) => [c.id, c]));
@@ -129,7 +153,12 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		totals,
 		prevTotals,
 		expenses: breakdown(expByCat, prevExpByCat),
-		incomes: breakdown(incByCat),
+		/** записей в этой стране ещё не было — первый вход */
+		firstVisit: !anyTx,
+		/** потрачено сегодня — «Сегодня потрачено 7,87 €, это уже учтено» */
+		todayExpense: isCurrent ? (daily.get(today) ?? 0) : 0,
+		/** в прошлом месяце были расходы — есть с чем сравнить темп */
+		hasPrevious: prevDaily.size > 0,
 		chart: {
 			current: cumulative(daily, isCurrent ? today : daysInMonth(month)),
 			previous: cumulative(prevDaily, daysInMonth(prevMonth))
@@ -147,6 +176,11 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			account: r.account,
 			toAccount: r.toAccount
 		})),
-		dayOfMonth: today
+		dayOfMonth: today,
+		coach: advice && {
+			status: advice.month.status,
+			saved: advice.month.saved,
+			goal: advice.goal.amount
+		}
 	};
 };

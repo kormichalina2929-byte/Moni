@@ -1,9 +1,16 @@
 import { db } from '$lib/server/db';
 import { filtersWhere, parseFilters } from '$lib/server/finance/filters';
 import { dayKeyOf, formatTime } from '$lib/date';
+import { countryName, ledgerOf } from '$lib/countries';
 import type { RequestHandler } from './$types';
 
-const TYPE_LABEL = { EXPENSE: 'Расход', INCOME: 'Доход', TRANSFER: 'Перевод' } as const;
+const TYPE_LABEL = {
+	EXPENSE: 'Расход',
+	INCOME: 'Доход',
+	TRANSFER: 'Перевод',
+	DEPOSIT: 'Внесение'
+} as const;
+const SOURCE_LABEL = { WEB: 'CRM', TELEGRAM: 'Telegram', APPLE_PAY: 'Apple Pay' } as const;
 
 /** Экранирование для CSV + защита от формул: Excel выполнит ячейку, начинающуюся с = + - @. */
 function cell(v: string): string {
@@ -12,14 +19,17 @@ function cell(v: string): string {
 	return /[";\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-/** CSV под Excel: разделитель «;», запятая в дробях, BOM — чтобы кириллица открылась без кракозябр. */
+/**
+ * CSV под Excel: разделитель «;», запятая в дробях, BOM — чтобы кириллица открылась без кракозябр.
+ * Как и список операций — записи страны, в которой сейчас ведётся учёт; страна и валюта — в колонках.
+ */
 export const GET: RequestHandler = async ({ locals, url }) => {
 	const user = locals.user!;
 	const tz = user.timezone;
 	const filters = parseFilters(url.searchParams, tz);
 
 	const rows = await db.transaction.findMany({
-		where: filtersWhere(user.id, filters, tz),
+		where: filtersWhere(user.id, filters, tz, ledgerOf(user.country)),
 		include: {
 			category: { select: { name: true } },
 			account: { select: { name: true } },
@@ -30,7 +40,18 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 	});
 
 	const lines = [
-		['Дата', 'Время', 'Тип', 'Категория', 'Счёт', 'Сумма, грн', 'Комментарий', 'Источник']
+		[
+			'Дата',
+			'Время',
+			'Тип',
+			'Категория',
+			'Счёт',
+			'Сумма',
+			'Валюта',
+			'Страна',
+			'Комментарий',
+			'Источник'
+		]
 	];
 	for (const r of rows) {
 		const sign = r.type === 'EXPENSE' ? -1 : 1;
@@ -38,11 +59,13 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 			dayKeyOf(r.occurredAt, tz),
 			formatTime(r.occurredAt, tz),
 			TYPE_LABEL[r.type],
-			r.category?.name ?? (r.type === 'TRANSFER' ? '' : 'Без категории'),
+			r.category?.name ?? (r.type === 'TRANSFER' || r.type === 'DEPOSIT' ? '' : 'Без категории'),
 			r.toAccount ? `${r.account.name} → ${r.toAccount.name}` : r.account.name,
 			((sign * r.amount) / 100).toFixed(2).replace('.', ','),
+			r.currency,
+			countryName(r.country),
 			r.note ?? '',
-			r.source === 'TELEGRAM' ? 'Telegram' : 'CRM'
+			SOURCE_LABEL[r.source]
 		]);
 	}
 

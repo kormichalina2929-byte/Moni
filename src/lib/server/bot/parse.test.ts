@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractAccount, parseEntry } from './parse';
+import { extractAccount, extractDeposit, extractSaving, parseEntry, tidyNote } from './parse';
 import { formatMoney, parseAmount } from '../../money';
 import { matchCategory, learnableWord } from '../finance/categorize';
 import { DEFAULT_EXPENSE_CATEGORIES, DEFAULT_INCOME_CATEGORIES } from '../finance/defaults';
@@ -141,6 +141,66 @@ describe('matchCategory', () => {
 		expect(learnableWord('атб хлеб', expense)).toBeNull();
 		expect(learnableWord('', expense)).toBeNull();
 	});
+});
+
+describe('tidyNote — описание без повисших слов', () => {
+	it.each([
+		['за', ''],
+		['пообідав в', 'пообідав'],
+		['в з друзями', 'з друзями'],
+		['хліб і, молоко', 'хліб, молоко'],
+		['і молоко', 'молоко'],
+		['капусту, моркву, яблука,', 'капусту, моркву, яблука'],
+		['на машину', 'на машину'],
+		['кава з собою', 'кава з собою'],
+		['  хліб   в АТБ ', 'хліб в АТБ']
+	])('«%s» → «%s»', (note, tidy) => {
+		expect(tidyNote(note)).toBe(tidy);
+	});
+});
+
+describe('extractDeposit — «внести» словом', () => {
+	it.each([
+		['внести', ''],
+		['Внести', ''],
+		['вніс готівка', 'готівка'],
+		['внесла на картку', 'на картку'],
+		['внесли з конверта', 'з конверта'],
+		['внеси', ''],
+		['внес', ''],
+		['внесено', '']
+	])('«%s» — внесение, остаётся «%s»', (note, rest) =>
+		expect(extractDeposit(note)).toEqual({ note: rest })
+	);
+
+	it.each(['внесок за квартиру', 'членський внесок', 'поповнив телефон', 'пополнил карту', 'кава'])(
+		'«%s» — не внесение',
+		(note) => expect(extractDeposit(note)).toBeNull()
+	);
+});
+
+describe('extractSaving — «отложить» словом', () => {
+	it.each([
+		['нз', ''],
+		['НЗ', ''],
+		['н.з.', ''],
+		['відклав', ''],
+		['відклала на машину', 'на машину'],
+		['відкласти', ''],
+		['отложил', ''],
+		['отложила в отпуск', 'в отпуск'],
+		['откладываю', ''],
+		['в накопления', ''],
+		['на накопичення', ''],
+		['у нз готівкою', 'готівкою']
+	])('«%s» — отложить, остаётся «%s»', (note, rest) =>
+		expect(extractSaving(note)).toEqual({ note: rest })
+	);
+
+	it.each(['продукты', 'ssd накопитель', 'накопичувач', 'кава', 'низ', ''])(
+		'«%s» — обычная запись',
+		(note) => expect(extractSaving(note)).toBeNull()
+	);
 });
 
 describe('extractAccount — счёт словом в сообщении', () => {
